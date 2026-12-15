@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.user.js
+original.js
+PDF*.html
+serve.cjs
+offline-test.cjs
+verify.cjs
+.env*
+*.log

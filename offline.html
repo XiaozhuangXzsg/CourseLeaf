@@ -1,0 +1,46 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data: blob:;connect-src 'none'">
+<title>CourseLeaf · PDF 转 PPTX</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff6f4;color:#123c39;font:16px/1.65 "Microsoft YaHei UI",sans-serif}
+main{width:min(580px,94%);margin:10vh auto;padding:clamp(18px,5vw,40px);background:white;border-radius:24px;border:1px solid #d6e7e3}
+h1{margin:8px 0;letter-spacing:-1px;font-size:34px}
+p,output{color:#486361;overflow-wrap:anywhere}small{color:#086c63;font-weight:bold}
+label{display:block;padding:28px 12px;border:2px dashed #77aaa3;text-align:center;border-radius:15px;color:#086c63;background:#f3fcfa;cursor:pointer;font-weight:bold}
+label:hover,label:focus-within{border-color:#086c63}
+input{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+button{margin:14px 0;border:none;background:#086c63;color:white;border-radius:12px;min-height:48px;width:100%;font:inherit;cursor:pointer}button:disabled{opacity:.6}
+output{font-size:14px}#stop{background:#94412b}
+</style>
+<main><small>CourseLeaf　/　离线版</small><h1>PDF 转 PPTX</h1>
+<p>每页生成一张图片幻灯片，保留页面布局，文字不可单独编辑。文件仅在当前浏览器中处理。</p>
+<label><input type="file" accept="application/pdf,.pdf" id="pick"><span id="title">选择电脑上的 PDF 文件</span></label>
+<button id="start" disabled>转换并保存 PPTX</button><button id="stop" hidden>停止转换</button>
+<output id="state" role="status">支持横版、竖版和混合尺寸。</output></main>
+<script>
+(()=>{
+let job
+const $=id=>document.getElementById(id),report=text=>$('state').textContent=text,sleep=ms=>new Promise(r=>setTimeout(r,ms))
+/*CODE*/
+$('pick').onchange=()=>{
+const file=$('pick').files[0]
+$('title').textContent=file?.name||'选择电脑上的 PDF 文件'
+$('start').disabled=!file
+report(file?'已选择 · '+(file.size/1048576).toFixed(1)+' MB':'请选择 PDF 文件')
+}
+$('stop').onclick=()=>job?.abort()
+$('start').onclick=async()=>{
+const file=$('pick').files[0]
+if(!file||job)return
+job=new AbortController()
+$('start').disabled=$('pick').disabled=true;$('stop').hidden=false
+try{
+report('正在读取 PDF…')
+if(!String.fromCharCode(...new Uint8Array(await file.slice(0,1024).arrayBuffer())).includes('%PDF-'))throw Error('文件不是有效的 PDF')
+deliver(await convert(file,{output:file.name}),file.name.replace(/\.pdf$/i,'')+'.pptx')
+report('已生成 PPTX，请查看浏览器下载列表。')
+}catch(e){report(job.signal.aborted?'已停止':e.name==='PasswordException'?'请先解除 PDF 密码保护。':'转换失败 · '+e.message)}
+finally{job=null;$('start').disabled=$('pick').disabled=false;$('stop').hidden=true}
+}
+})()
+</script></html>
