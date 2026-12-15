@@ -9,7 +9,14 @@ const w = new JSDOM(
   },
 ).window;
 const saved = [];
-w.URL.createObjectURL = () => "blob:test";
+const blobs = [];
+w.Blob = Blob;
+w.setImmediate = setImmediate;
+w.clearImmediate = clearImmediate;
+w.URL.createObjectURL = (blob) => {
+  blobs.push(blob);
+  return "blob:test";
+};
 w.HTMLAnchorElement.prototype.click = function () {
   saved.push(this.download);
 };
@@ -41,7 +48,7 @@ const $ = (s) =>
 async function wait() {
   for (let i = 0; i < 100 && $("#scan").disabled; i++)
     await new Promise((r) => setTimeout(r, 30));
-  assert(!$("#scan").disabled);
+  assert(!$("#scan").disabled, $("#msg").textContent);
 }
 (async () => {
   $("#fab").click();
@@ -71,6 +78,61 @@ async function wait() {
   $("#stop").click();
   await wait();
   assert.match($("#msg").textContent, /已停止/);
+  const unzip = async () =>
+    require("jszip").loadAsync(await blobs.at(-1).arrayBuffer(), {
+      checkCRC32: true,
+    });
+  async function scan() {
+    $("#scan").click();
+    await wait();
+  }
+  await scan();
+  $("#zip").click();
+  await wait();
+  assert.equal(saved.length, 3, $("#msg").textContent);
+  assert.match(saved[2], /\.zip$/);
+  const zip = await unzip();
+  assert.deepEqual(Object.keys(zip.files), saved.slice(0, 2));
+  for (const file of Object.values(zip.files))
+    assert.equal(await file.async("string"), "test");
+  assert($("#zip").disabled);
+  await scan();
+  $("#filter").value = "PDF";
+  $("#filter").dispatchEvent(new w.Event("change"));
+  $("#zip").click();
+  await wait();
+  assert.deepEqual(Object.keys((await unzip()).files), [saved[0]]);
+  await scan();
+  $("#zip").click();
+  $("#stop").click();
+  await wait();
+  assert.equal(saved.length, 4);
+  assert(!$("#zip").disabled);
+  const original = w.fetch;
+  w.fetch = async (url) =>
+    String(url).includes("status/b")
+      ? new Response(null, { status: 403 })
+      : original(url);
+  $("#zip").click();
+  await wait();
+  const partial = await unzip();
+  assert.deepEqual(Object.keys(partial.files), [
+    saved[0],
+    "CourseLeaf-失败清单.txt",
+  ]);
+  assert.match(
+    await partial.file("CourseLeaf-失败清单.txt").async("string"),
+    /403/,
+  );
+  assert.match($("#zip").textContent, /（1）/);
+  $("#zip").click();
+  await wait();
+  assert.equal(saved.length, 5);
+  assert.match($("#msg").textContent, /全部读取失败/);
+  w.fetch = original;
+  $("#zip").click();
+  await wait();
+  assert.deepEqual(Object.keys((await unzip()).files), [saved[1]]);
   console.log("PASS", saved);
   w.close();
 })();

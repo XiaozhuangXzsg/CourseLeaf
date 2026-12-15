@@ -3,10 +3,13 @@ const fs = require("fs"),
 const code = esbuild.buildSync({
   stdin: {
     contents: `
-import * as pdf from 'pdfjs-dist/build/pdf.mjs'
-import * as worker from 'pdfjs-dist/build/pdf.worker.mjs'
+import JSZip from 'jszip'
 import Pptx from 'pptxgenjs'
-export {pdf,worker,Pptx}
+export {JSZip,Pptx}
+export async function loadPDF(){
+  await import('pdfjs-dist/build/pdf.worker.mjs')
+  return import('pdfjs-dist/build/pdf.mjs')
+}
 `,
     resolveDir: process.cwd(),
   },
@@ -31,7 +34,7 @@ const script = source.replace(
   () => "const cxScoped={};\n" + code + "\nlibs=cxModules;",
 );
 const start = script.indexOf("  function deliver("),
-  end = script.indexOf("  async function downloadOne(");
+  end = script.indexOf("  async function originalFile(");
 if (start < 0 || end <= start || !script.includes("libs=cxModules;"))
   throw Error("Missing build markers");
 const common = script.slice(start, end);

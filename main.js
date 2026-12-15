@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CourseLeaf
 // @namespace    https://github.com/XiaozhuangXzsg/CourseLeaf
-// @version      1.2.0
-// @description  Collect Chaoxing course files by chapter, filter by type and convert PDFs to PPTX locally.
+// @version      1.3.0
+// @description  Download Chaoxing course files by chapter, bundle selections as ZIP and convert PDFs to PPTX locally.
 // @author       XiaozhuangXzsg, NihilDigit
 // @homepageURL  https://github.com/XiaozhuangXzsg/CourseLeaf
 // @supportURL   https://github.com/XiaozhuangXzsg/CourseLeaf/issues
@@ -241,7 +241,8 @@
     return libs;
   }
   async function convert(blob, f) {
-    const { pdf, Pptx } = libraries();
+    const { loadPDF, Pptx } = libraries();
+    const pdf = await loadPDF();
     const loading = pdf.getDocument({
       data: new Uint8Array(await blob.arrayBuffer()),
       isEvalSupported: false,
@@ -303,7 +304,7 @@
       await loading.destroy();
     }
   }
-  async function downloadOne(f, ppt) {
+  async function originalFile(f) {
     const j = await status(f);
     metadata(f, j);
     const blob = await request(source(j), "blob", { credentials: "omit" });
@@ -311,6 +312,10 @@
     const detected = await detect(blob);
     if (detected && !(detected === ".jpg" && f.ext === ".jpeg"))
       f.ext = detected;
+    return { blob, detected };
+  }
+  async function downloadOne(f, ppt) {
+    const { blob, detected } = await originalFile(f);
     rename();
     if (ppt) {
       if (detected !== ".pdf") throw Error("文件内容不是 PDF");
@@ -517,7 +522,10 @@ footer{border-top:1px solid var(--line);padding-block:14px}
 @media(prefers-reduced-motion:reduce){button,select{transition:none}}
 
 #filter{min-width:95px;max-width:120px;font-size:13px;padding:0 4px}
-#ppt{font-size:13px;padding:0 9px}
+#ppt,#save{font-size:13px;padding:0 9px;flex:1}
+#zip{flex:1 0 100%;font-size:15px}
+footer:has(#stop:not([hidden])) button:not(#stop){display:none}
+#stop{flex:1}
 footer{flex-wrap:wrap}
 footer button{white-space:nowrap}
 #retry{align-self:center}
@@ -533,7 +541,7 @@ footer button{white-space:nowrap}
 <div role="status" id="msg"></div><progress hidden aria-label="任务进度"></progress>
 <div class="tools"><select id="filter" aria-label="按文件类型筛选"><option value="">全部</option><option>PDF</option><option>图片</option><option>音视频</option><option>其他</option><option>待识别</option></select><label><input id="all" type="checkbox"><span id="count"></span></label></div><button id="retry" hidden>重试失败章节</button>
 <div id="list"></div>
-<footer><button id="stop" hidden>停止</button><button id="ppt" title="每页转成一张图片幻灯片，文字不可编辑">PDF 转 PPT</button><button id="save" class="primary"></button></footer>
+<footer><button id="stop" hidden>停止</button><button id="ppt" title="每页转成一张图片幻灯片，文字不可编辑">PDF 转 PPT</button><button id="save"></button><button id="zip" class="primary" title="将当前筛选下勾选的原件打包，一次保存">${down}<span></span></button></footer>
 </section>`;
   const $ = (s) => root.querySelector(s),
     fab = $("#fab"),
@@ -650,8 +658,11 @@ footer button{white-space:nowrap}
     const pdfCount = a.filter((f) => f.selected && kind(f) === "PDF").length;
     $("#ppt").disabled = !!job || !pdfCount;
     $("#ppt").textContent = "PDF 转 PPT（" + pdfCount + "）";
-    $("#save").textContent = "下载原件（" + n + "）";
+    $("#save").textContent = "逐个下载（" + n + "）";
     $("#save").disabled = !!job || !n;
+    $("#zip span").textContent = "打包下载 ZIP（" + n + "）";
+    $("#zip").disabled = !!job || !n;
+    $("#filter").disabled = !!job;
     $("#stop").hidden = !job;
     bar.hidden = !job;
     $("#retry").hidden = !!job || !rows.some((ch) => ch.errors.length);
@@ -818,6 +829,123 @@ footer button{white-space:nowrap}
   }
   $("#scan").onclick = () => scan(false);
   $("#retry").onclick = () => scan(true);
+  $("#zip").onclick = () => pack(shown().filter((f) => f.selected));
+  function makeArchive(zip, signal) {
+    return new Promise((resolve, reject) => {
+      const stream = zip.generateInternalStream({
+        type: "uint8array",
+        streamFiles: true,
+        compression: "STORE",
+      });
+      const parts = [];
+      let chunks = [],
+        size = 0,
+        last = -1;
+      function flush() {
+        if (chunks.length) parts.push(new Blob(chunks));
+        chunks = [];
+        size = 0;
+      }
+      function stop() {
+        stream.pause();
+        reject(signal.reason);
+      }
+      signal.throwIfAborted();
+      signal.addEventListener("abort", stop, { once: true });
+      stream
+        .on("data", (chunk, meta) => {
+          chunks.push(chunk);
+          size += chunk.byteLength;
+          if (size >= 4 * 1024 * 1024) flush();
+          const pct = Math.floor(meta.percent);
+          if (pct !== last) {
+            last = pct;
+            bar.value = 80 + pct / 5;
+            report("正在生成 ZIP · " + pct + "%");
+          }
+        })
+        .on("error", (err) => {
+          signal.removeEventListener("abort", stop);
+          reject(err);
+        })
+        .on("end", () => {
+          signal.removeEventListener("abort", stop);
+          flush();
+          resolve(new Blob(parts, { type: "application/zip" }));
+        })
+        .resume();
+    });
+  }
+  function pack(items) {
+    if (!items.length) return;
+    run(100, async () => {
+      const signal = job.signal;
+      const { JSZip } = libraries();
+      const zip = new JSZip();
+      const entries = new Map();
+      let next = 0,
+        done = 0,
+        total = 0,
+        tooLarge = false;
+      if (items.length > 65534) throw Error("文件太多，请分批打包");
+      async function worker() {
+        while (next < items.length && !signal.aborted && !tooLarge) {
+          const f = items[next++];
+          report("读取原件 " + done + " / " + items.length + " · " + f.output);
+          try {
+            const { blob } = await originalFile(f);
+            if (signal.aborted) return;
+            total += blob.size;
+            if (total > 1024 ** 3) {
+              tooLarge = true;
+              return;
+            }
+            entries.set(f, new Uint8Array(await blob.arrayBuffer()));
+          } catch (e) {
+            if (signal.aborted) return;
+            f.status = "失败 · " + e.message;
+            f.failed = true;
+          }
+          bar.value = (80 * ++done) / items.length;
+          if (next < items.length) await sleep(120);
+        }
+      }
+      await Promise.all([worker(), worker(), worker()]);
+      signal.throwIfAborted();
+      if (tooLarge) throw Error("原件合计超过 1 GiB，请减少勾选或分批打包");
+      if (!entries.size)
+        return report("全部读取失败，未生成 ZIP。请检查登录状态后重试。");
+      rename();
+      const failures = [];
+      for (const f of items) {
+        if (entries.has(f)) zip.file(f.output, entries.get(f));
+        else failures.push(f.output + " · " + f.status);
+      }
+      if (failures.length)
+        zip.file("CourseLeaf-失败清单.txt", "\uFEFF" + failures.join("\r\n"));
+      const blob = await makeArchive(zip, signal);
+      const id = (query.get("courseId") || "").replace(/\D/g, "").slice(0, 24);
+      deliver(
+        blob,
+        ["CourseLeaf", id, $("#filter").value, entries.size + "个文件"]
+          .filter(Boolean)
+          .join("-") + ".zip",
+      );
+      for (const f of entries.keys()) {
+        f.selected = false;
+        f.status = "已打包";
+        f.failed = false;
+      }
+      report(
+        "ZIP 已提交 · " +
+          entries.size +
+          " 个文件" +
+          (failures.length
+            ? "，失败 " + failures.length + " 个，已保留勾选可重试"
+            : "，请在 Edge 中保存"),
+      );
+    });
+  }
   $("#save").onclick = () => save(shown().filter((f) => f.selected));
   $("#ppt").onclick = () =>
     save(
